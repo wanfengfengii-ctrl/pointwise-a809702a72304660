@@ -1,0 +1,12 @@
+{
+  "session_id": "fold-night",
+  "draft_id": "opening",
+  "segments": [
+    {"actual_start": 0, "actual_end": 120, "local_start": 0},
+    {"actual_start": 120, "actual_end": 240, "local_start": 60}
+  ],
+  "items": [
+    {"occurrence_id": "A", "title": "深空连线", "host_order": 1, "local_time": "01:30", "appearance": 2},
+    {"occurrence_id": "B", "title": "深空连线", "host_order": 2, "local_time": "01:30", "appearance": 1}
+  ]
+}

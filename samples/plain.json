@@ -1,0 +1,9 @@
+{
+  "session_id": "ordinary",
+  "draft_id": "opening",
+  "segments": [{"actual_start": 0, "actual_end": 240, "local_start": 1200}],
+  "items": [
+    {"occurrence_id": "B", "title": "星云巡礼", "host_order": 1, "local_time": "20:25"},
+    {"occurrence_id": "A", "title": "月面导览", "host_order": 2, "local_time": "20:10"}
+  ]
+}
