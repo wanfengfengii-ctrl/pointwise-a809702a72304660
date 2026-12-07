@@ -158,7 +158,7 @@ class BulletinHandler(JSONHandler):
                 draft = get_draft(db, session_id, body.get('draft_id'))
             return 200, draft.wire()
         if path == '/publish':
-            return 200, publish(store, session_id, body.get('draft_id')).wire()
+            return 200, publish(store, session_id, body.get('draft_id'), body.get('lead_link')).wire()
         if path == '/view':
             return 200, view(store, session_id).wire()
         if path == '/offer':

@@ -1,11 +1,20 @@
 import json
 import re
 import sqlite3
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 from bulletin.records import make_arrangement_id
 from program.session import BusinessError, encode_json, transaction
 from reminder.eligibility import check_eligibility
+
+
+@dataclass(frozen=True)
+class LeadBasis:
+    target: str
+    minutes: int
+    target_minute: int
+    target_revision: int
+    target_title: str
 
 
 @dataclass(frozen=True)
@@ -17,9 +26,13 @@ class TakenArrangement:
     local_time: str
     appearance: int
     actual_minute: int
+    lead: LeadBasis | None = None
 
     def wire(self) -> dict:
-        return asdict(self)
+        result = asdict(self)
+        if self.lead is None:
+            del result['lead']
+        return result
 
 
 def init_taken(db: sqlite3.Connection) -> None:
@@ -32,6 +45,26 @@ def init_taken(db: sqlite3.Connection) -> None:
             PRIMARY KEY (session_id, occurrence_id, arrangement_id)
         )
     ''')
+
+
+def _validate_lead(raw: object, occurrence_id: str) -> LeadBasis | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) != {'target', 'minutes', 'target_minute',
+                                                 'target_revision', 'target_title'}:
+        raise BusinessError('invalid_offer_content', 502)
+    target = raw['target']
+    minutes = raw['minutes']
+    target_minute = raw['target_minute']
+    target_revision = raw['target_revision']
+    target_title = raw['target_title']
+    if (not isinstance(target, str) or not target or target == occurrence_id
+            or type(minutes) is not int or minutes < 1
+            or type(target_minute) is not int
+            or type(target_revision) is not int or target_revision < 1
+            or not isinstance(target_title, str) or not target_title.strip()):
+        raise BusinessError('invalid_offer_content', 502)
+    return LeadBasis(target, minutes, target_minute, target_revision, target_title)
 
 
 def _validate_offer(offer: dict, session_id: str, occurrence_id: str) -> TakenArrangement:
@@ -50,7 +83,17 @@ def _validate_offer(offer: dict, session_id: str, occurrence_id: str) -> TakenAr
             or not isinstance(local_time, str) or re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', local_time) is None
             or type(appearance) is not int or appearance < 1 or type(actual_minute) is not int):
         raise BusinessError('invalid_offer_content', 502)
-    return TakenArrangement(session_id, occurrence_id, arrangement_id, title, local_time, appearance, actual_minute)
+    lead = _validate_lead(offer.get('lead'), occurrence_id)
+    return TakenArrangement(session_id, occurrence_id, arrangement_id, title, local_time, appearance,
+                            actual_minute, lead)
+
+
+def _decode_taken(body: str) -> TakenArrangement:
+    data = json.loads(body)
+    lead = data.get('lead')
+    if lead is not None:
+        data['lead'] = LeadBasis(**lead)
+    return TakenArrangement(**data)
 
 
 def load_taken(db: sqlite3.Connection, session_id: str, occurrence_id: str,
@@ -58,7 +101,28 @@ def load_taken(db: sqlite3.Connection, session_id: str, occurrence_id: str,
     row = db.execute('''
         SELECT body FROM taken_arrangements WHERE session_id = ? AND occurrence_id = ? AND arrangement_id = ?
     ''', (session_id, occurrence_id, arrangement_id)).fetchone()
-    return TakenArrangement(**json.loads(row['body'])) if row is not None else None
+    return _decode_taken(row['body']) if row is not None else None
+
+
+def taken_for_occurrence(db: sqlite3.Connection, session_id: str, occurrence_id: str) -> tuple[TakenArrangement, ...]:
+    rows = db.execute('''
+        SELECT body FROM taken_arrangements WHERE session_id = ? AND occurrence_id = ? ORDER BY arrangement_id
+    ''', (session_id, occurrence_id))
+    return tuple(_decode_taken(row['body']) for row in rows)
+
+
+def _merge_taken(known: TakenArrangement, incoming: TakenArrangement) -> TakenArrangement:
+    if replace(known, lead=None) != replace(incoming, lead=None):
+        raise BusinessError('offer_content_conflict', 409)
+    if incoming.lead is None:
+        return known
+    if known.lead is None:
+        return incoming
+    if (incoming.lead.target, incoming.lead.minutes) != (known.lead.target, known.lead.minutes):
+        raise BusinessError('offer_content_conflict', 409)
+    if incoming.lead.target_revision > known.lead.target_revision:
+        return incoming
+    return known
 
 
 def take(db: sqlite3.Connection, session_id: str, occurrence_id: str, offer: dict) -> TakenArrangement:
@@ -70,9 +134,13 @@ def take(db: sqlite3.Connection, session_id: str, occurrence_id: str, offer: dic
             raise BusinessError(state, 409)
         known = load_taken(db, *identity)
         if known is not None:
-            if arrangement != known:
-                raise BusinessError('offer_content_conflict', 409)
-            return known
+            merged = _merge_taken(known, arrangement)
+            if merged != known:
+                db.execute('''
+                    UPDATE taken_arrangements SET body = ?
+                    WHERE session_id = ? AND occurrence_id = ? AND arrangement_id = ?
+                ''', (encode_json(merged.wire()), *identity))
+            return merged
         if state != 'eligible':
             raise BusinessError(state, 409)
         db.execute('INSERT INTO taken_arrangements VALUES (?, ?, ?, ?)', (*identity, encode_json(arrangement.wire())))

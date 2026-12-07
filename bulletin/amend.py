@@ -47,6 +47,9 @@ class AmendmentService:
             return known
         session = get_session(self.store.db, params['session_id'])
         old = self.store.read_confirmed(session.session_id).for_occurrence(params['occurrence_id'])
+        link = self.store.read_lead_link(session.session_id)
+        if link is not None and link['source'] == old.occurrence_id:
+            raise BusinessError('lead_source_bound', 409)
         try:
             resolved = resolve_civil_time(session.calendar, params['local_time'], params['appearance'])
         except CivilTimeError as error:
@@ -56,6 +59,18 @@ class AmendmentService:
         amendment = Amendment(request_no, params, old, replacement)
         self.store.save_pending(amendment)
         return amendment
+
+    def _lead_receipt_matches(self, receipt: object, amendment: Amendment, link: dict) -> bool:
+        if not isinstance(receipt, dict):
+            return False
+        source = self.store.read_confirmed(amendment.old.session_id).for_occurrence(link['source'])
+        if not receipt_matches(receipt, source):
+            return False
+        event = receipt.get('event')
+        return (isinstance(event, dict)
+                and event.get('lead_target') == amendment.old.occurrence_id
+                and type(event.get('lead_until')) is int
+                and event['lead_until'] > amendment.replacement.actual_minute)
 
     def amend(self, body: dict) -> Amendment:
         request_no = require_id(body.get('request_no'), 'request_no')
@@ -67,12 +82,17 @@ class AmendmentService:
         }
         with transaction(self.store.db):
             amendment = self._prepare(request_no, params)
+            link = self.store.read_lead_link(amendment.old.session_id)
         if amendment.status != 'pending':
             return amendment
 
         old = amendment.old
         reference = {'request_no': request_no, 'session_id': old.session_id,
                      'occurrence_id': old.occurrence_id, 'arrangement_id': old.arrangement_id}
+        if link is not None and old.occurrence_id == link['target']:
+            reference.update(proposed_minute=amendment.replacement.actual_minute,
+                             old_minute=old.actual_minute,
+                             lead_source=link['source'], lead_minutes=link['minutes'])
         disposition = self.settle(reference)
 
         with transaction(self.store.db):
@@ -86,5 +106,8 @@ class AmendmentService:
             if status == 'stopped' and receipt is None:
                 return self.store.confirm_replacement(current)
             if status == 'sent' and receipt_matches(receipt, old):
+                return self.store.save_conflict(current, receipt)
+            if (status == 'lead_conflict' and link is not None
+                    and self._lead_receipt_matches(receipt, current, link)):
                 return self.store.save_conflict(current, receipt)
             return current

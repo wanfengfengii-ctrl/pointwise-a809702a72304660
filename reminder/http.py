@@ -7,10 +7,29 @@ from bulletin.records import require_arrangement_id
 from clock.source import MinuteClock, SystemClock
 from program.session import BusinessError, open_db, require_id, transaction
 from reminder.dispatch import send
-from reminder.eligibility import init_eligibility, settle_old_arrangement
+from reminder.eligibility import init_eligibility
 from reminder.events import init_events, list_events
 from reminder.ingest import init_taken, take
 from reminder.receipt import init_receipts, receipt, receipt_for_occurrence
+from reminder.settle import settle_old_arrangement
+
+
+def _lead_reference(body: dict) -> dict:
+    keys = ('proposed_minute', 'old_minute', 'lead_source', 'lead_minutes')
+    present = [key for key in keys if key in body]
+    if not present:
+        return {}
+    if len(present) != len(keys):
+        raise BusinessError('invalid_lead_reference')
+    proposed_minute = body['proposed_minute']
+    old_minute = body['old_minute']
+    lead_minutes = body['lead_minutes']
+    if (type(proposed_minute) is not int or type(old_minute) is not int
+            or type(lead_minutes) is not int or lead_minutes < 1):
+        raise BusinessError('invalid_lead_reference')
+    lead_source = require_id(body['lead_source'], 'lead_source')
+    return {'proposed_minute': proposed_minute, 'old_minute': old_minute,
+            'lead_source': lead_source, 'lead_minutes': lead_minutes}
 
 
 class ReminderHandler(JSONHandler):
@@ -48,7 +67,8 @@ class ReminderHandler(JSONHandler):
             result = send(db, self.server.clock, session_id, occurrence_id, arrangement_id, request_no)
             status = {'sent': 200, 'pending': 202}.get(result['status'], 409)
             return status, result
-        disposition = settle_old_arrangement(db, request_no, session_id, occurrence_id, arrangement_id)
+        disposition = settle_old_arrangement(db, request_no, session_id, occurrence_id, arrangement_id,
+                                             clock=self.server.clock, **_lead_reference(body))
         return 200, disposition.wire()
 
 

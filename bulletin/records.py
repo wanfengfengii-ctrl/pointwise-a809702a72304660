@@ -42,6 +42,7 @@ class Confirmed:
     session_id: str
     edition: int
     arrangements: tuple[Arrangement, ...]
+    lead_link: dict | None = None
 
     def for_occurrence(self, occurrence_id: str) -> Arrangement:
         for arrangement in self.arrangements:
@@ -50,8 +51,11 @@ class Confirmed:
         raise BusinessError('not_published', 404)
 
     def wire(self) -> dict:
-        return {'session_id': self.session_id, 'edition': self.edition,
-                'arrangements': [item.wire() for item in self.arrangements]}
+        result = {'session_id': self.session_id, 'edition': self.edition,
+                  'arrangements': [item.wire() for item in self.arrangements]}
+        if self.lead_link is not None:
+            result['lead_link'] = self.lead_link
+        return result
 
 
 @dataclass(frozen=True)
@@ -103,7 +107,25 @@ class BulletinStore:
             );
             CREATE UNIQUE INDEX IF NOT EXISTS one_pending_amendment
                 ON amendments(session_id, occurrence_id) WHERE state = 'pending';
+            CREATE TABLE IF NOT EXISTS lead_links (
+                session_id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                target TEXT NOT NULL,
+                minutes INTEGER NOT NULL
+            );
         ''')
+
+    def read_lead_link(self, session_id: str) -> dict | None:
+        row = self.db.execute(
+            'SELECT source, target, minutes FROM lead_links WHERE session_id = ?', (session_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return {'source': row['source'], 'target': row['target'], 'minutes': row['minutes']}
+
+    def save_lead_link(self, session_id: str, link: dict) -> None:
+        self.db.execute('INSERT INTO lead_links VALUES (?, ?, ?, ?)',
+                        (session_id, link['source'], link['target'], link['minutes']))
 
     def read_confirmed(self, session_id: str) -> Confirmed:
         row = self.db.execute('''

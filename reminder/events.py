@@ -17,9 +17,15 @@ class ReminderEvent:
     due_minute: int
     actual_minute: int
     message: str
+    lead_target: str | None = None
+    lead_until: int | None = None
 
     def wire(self) -> dict:
-        return asdict(self)
+        result = asdict(self)
+        if self.lead_target is None:
+            del result['lead_target']
+            del result['lead_until']
+        return result
 
 
 def init_events(db: sqlite3.Connection) -> None:
@@ -36,6 +42,8 @@ def init_events(db: sqlite3.Connection) -> None:
             due_minute INTEGER NOT NULL,
             actual_minute INTEGER NOT NULL CHECK (actual_minute >= due_minute),
             message TEXT NOT NULL,
+            lead_target TEXT,
+            lead_until INTEGER,
             UNIQUE (session_id, occurrence_id)
         )
     ''')
@@ -43,14 +51,15 @@ def init_events(db: sqlite3.Connection) -> None:
 
 def append_event(db: sqlite3.Connection, *, session_id: str, occurrence_id: str, arrangement_id: str,
                  request_no: str, title: str, local_time: str, appearance: int,
-                 due_minute: int, actual_minute: int, message: str) -> ReminderEvent:
+                 due_minute: int, actual_minute: int, message: str,
+                 lead_target: str | None = None, lead_until: int | None = None) -> ReminderEvent:
     cursor = db.execute('''
         INSERT INTO reminder_events (
             session_id, occurrence_id, arrangement_id, request_no, title, local_time,
-            appearance, due_minute, actual_minute, message
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            appearance, due_minute, actual_minute, message, lead_target, lead_until
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ''', (session_id, occurrence_id, arrangement_id, request_no, title, local_time,
-          appearance, due_minute, actual_minute, message))
+          appearance, due_minute, actual_minute, message, lead_target, lead_until))
     return read_event(db, cursor.lastrowid)
 
 
